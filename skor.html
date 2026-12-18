@@ -358,9 +358,11 @@ const WINDS = ['東','南','西','北'], WCODE = 'ESWN', WNAME = ['Timur','Selat
 const NS = () => (S && S.n === 3 ? 3 : 4), SEATS = () => (NS() === 3 ? [0,1,2] : [0,1,2,3]);
 const VARIANTS = {
   hk:{name:'Hong Kong', unit:'faan'}, riichi:{name:'Riichi', unit:'han'}, tw:{name:'Taiwan', unit:'tai'},
-  mcr:{name:'MCR', unit:'poin'}, sg:{name:'Singapura', unit:'tai'}, am:{name:'American', unit:'poin'}
+  mcr:{name:'MCR', unit:'poin'}, sg:{name:'Singapura', unit:'tai'}, am:{name:'American', unit:'poin'},
+  sch:{name:'Indonesia (SCH)', unit:'poin'}
 };
-const TILE_MODE = ['hk','tw','sg'];
+const TILE_MODE = ['hk','tw','sg','sch'];
+const CAP = () => 4 + (S.variant === 'sch' ? (E.jk || 0) : 0); // joker boleh menggantikan tile ke-5 dst
 const FUS = [20,25,30,40,50,60,70,80,90,100,110];
 const isHon = c => c.length === 1;
 const rk = c => +c[0], st = c => c[1];
@@ -381,11 +383,11 @@ function flowerInfo() {
 
 const defaults = () => ({
   variant:'hk', names:['Pemain 1','Pemain 2','Pemain 3','Pemain 4'], dealer:0, streak:0, pot:0, round:0, hist:[],
-  set:{hk:{table:'full',limit:10,shooter:'all'}, riichi:{start:30000}, tw:{base:50,per:20}, sg:{unit:1,limit:5,shooterAll:false}, minWin:{hk:0,tw:0,sg:1}}
+  set:{hk:{table:'full',limit:10,shooter:'all'}, riichi:{start:30000}, tw:{base:50,per:20}, sg:{unit:1,limit:5,shooterAll:false}, sch:{pay:'shooter'}, minWin:{hk:0,tw:0,sg:1,sch:0}}
 });
 const freshHand = () => ({shape:'std', groups:[null,null,null,null,null], pair:null, pairs:[null,null,null,null,null,null,null], active:0, pick:null, win:null});
 const freshEntry = () => (SCAN = null, {winner:null, method:'tsumo', from:null, han:1, fu:30, yakuman:false, mcr:8, flowers:0, value:25, jokerless:false,
-  mode:'tiles', manualVal:0, adj:0, hand:freshHand(), ctx:{fw:[], rob:0, rep:0, last:0, heaven:0}});
+  mode:'tiles', manualVal:0, adj:0, jk:0, hand:freshHand(), ctx:{fw:[], rob:0, rep:0, last:0, heaven:0, jpair:0, jtrio:0}});
 
 let SCAN = null; // foto tiles: {busy, tiles, err, note, sel}
 let S, E = freshEntry(), confirming = null;
@@ -396,7 +398,7 @@ if (ROOM && ROOM.role === 'view') ROOM.role = 'member'; // versi lama: penonton 
 try { S = JSON.parse(localStorage.getItem('jade-score') || 'null'); } catch (e) { S = null; }
 if (!S || !S.names) S = defaults();
 S.set = Object.assign(defaults().set, S.set || {});
-S.set.minWin = Object.assign({hk:0,tw:0,sg:1}, S.set.minWin || {});
+S.set.minWin = Object.assign({hk:0,tw:0,sg:1,sch:0}, S.set.minWin || {});
 if (S.round === undefined) S.round = 0;
 const save = () => {
   if (!ROOM || ROOM.role === 'host') { try { localStorage.setItem('jade-score', JSON.stringify(S)); } catch (e) {} }
@@ -439,7 +441,7 @@ function nextEmpty(from) {
   return -1;
 }
 function handComplete() {
-  if (E.hand.shape === 'orphans') return true;
+  if (E.hand.shape === 'orphans' || E.hand.shape === 'instant') return true;
   for (let i = 0; i < slotCount(); i++) if (!slotFilled(i)) return false;
   return true;
 }
@@ -470,10 +472,11 @@ function detect() {
   }
   const tiles = handTiles(), counts = {};
   tiles.forEach(c => counts[c] = (counts[c] || 0) + 1);
-  const over = Object.keys(counts).filter(c => counts[c] > 4);
+  const over = Object.keys(counts).filter(c => counts[c] > CAP());
   const suits = new Set(tiles.filter(c => !isHon(c)).map(st)), hasHon = tiles.some(isHon);
   const flush = H.shape === 'orphans' ? null : suits.size === 1 && !hasHon ? 'full' : suits.size === 1 && hasHon ? 'half' : suits.size === 0 ? 'honors' : null;
   const wait = waitType();
+  if (v === 'sch') return detectSch(H, C, tiles, over, flush, wait, self, seat, round);
 
   // bonus tiles and situations (shared)
   const bonus = () => {
@@ -585,6 +588,117 @@ function detect() {
   return {list: out, off, lim, over, wait};
 }
 
+/* ---------- Indonesia / SCH Cup (Orama) ---------- */
+// Angka ganda "a / b" di buku aturan = dengan joker / tanpa joker (seperti no. 7).
+function detectSch(H, C, tiles, over, flush, wait, self, seat, round) {
+  const out = [], off = [], add = (l, val) => out.push({l, v: val}), skip = l => off.push(l);
+  const jk = E.jk || 0, J = jk > 0, dual = (a, b) => J ? a : b, jt = J ? ' (pakai joker)' : ' (tanpa joker)';
+  const fw = C.fw || [], red = ['e1','e2','e3','e4'].filter(c => fw.includes(c)).length, black = ['f1','f2','f3','f4'].filter(c => fw.includes(c)).length;
+  const jp = !!E.ctx.jpair, jt3 = !!E.ctx.jtrio, used = (jp ? 2 : 0) + (jt3 ? 3 : 0);
+  let mult = 1, err = '';
+  if (used > 4) err = 'Joker hanya ada 4: tidak bisa sekaligus pasangan joker dan trio joker.';
+  else if (used > jk) err = 'Jumlah joker (' + jk + ') kurang untuk ' + (jp && jt3 ? 'pasangan + trio joker' : jp ? 'pasangan joker (perlu 2)' : 'trio joker (perlu 3)') + '.';
+  const res = () => ({list: out, off, lim: false, over, wait, mult, err});
+
+  const flowers = () => {
+    if (red) add('Bunga merah' + (red > 1 ? ' (' + red + ')' : ''), red);
+    if (C.seatFl) add('Bunga nomor kursi' + (C.seatFl > 1 ? ' (' + C.seatFl + ')' : ''), C.seatFl);
+    if (black === 4) add('4 bunga hitam', 3);
+    if (red === 4) add('4 bunga merah', 7);
+    if (C.fl === 8) add('8 bunga lengkap', 10);
+  };
+  const jokers = (noJokerBonus = true) => {
+    if (!J) { if (noJokerBonus) add('Tanpa joker', 2); return; }
+    const free = jk - Math.min(used, jk);
+    if (free) add('Joker' + (free > 1 ? ' (' + free + ')' : ''), free);
+    if (used && !err) skip('+1 per joker untuk joker di pasangan/trio joker (tidak diakumulasi)');
+    if (jp) add('Pasangan joker', 10);
+    if (jt3) add('Trio joker', 20);
+    if (jk === 4) add('4 joker', 10);
+  };
+  const howWon = closed => {
+    if (closed && self) { add('Menang dari dinding seluruhnya', 3); mult = 2; skip('Zi-Mo & Tangan tertutup (sudah termasuk)'); }
+    else { if (self) { add('Zi-Mo (ambil sendiri)', 1); mult = 2; } if (closed) add('Tangan tertutup', 1); }
+  };
+
+  if (H.shape === 'instant') {
+    if (jk === 4) add('Deklarasi 4 joker', 10);
+    if (C.fl === 8) add('Deklarasi 8 bunga lengkap', 10);
+    if (!out.length) err = err || 'Deklarasi langsung hanya boleh dengan 4 joker atau 8 bunga lengkap.';
+    skip('Tanpa struktur kemenangan: poin lain & ×2 tidak dihitung');
+    return res();
+  }
+
+  const isTerm = c => !isHon(c) && (rk(c) === 1 || rk(c) === 9);
+  const hasHon = tiles.some(isHon), hasTerm = tiles.some(isTerm);
+  const termHon = tiles.length && tiles.every(c => isHon(c) || isTerm(c));
+  const scoreSuits = () => {
+    if (flush === 'full') add('Seragam lengkap' + jt, dual(15, 25));
+    else if (flush === 'half') add('Setengah seragam', 3);
+    else if (flush === 'honors') add('Semua angin/naga' + jt, dual(20, 30));
+    if (termHon && hasTerm && hasHon) add('Campuran terminal', 3);
+    else if (termHon && !hasHon) add('Semua terminal' + jt, dual(20, 30));
+  };
+
+  if (H.shape === 'orphans') {
+    add('13 pusaka' + jt, dual(30, 40));
+    howWon(true); jokers(); flowers();
+    return res();
+  }
+
+  if (H.shape === 'pairs') {
+    add('Tujuh pasangan' + jt, dual(10, 20));
+    scoreSuits();
+    const p28 = H.pairs.filter(p => p && !isHon(p[0]) && (rk(p[0]) === 2 || rk(p[0]) === 8)).length;
+    if (p28 && J) add('Pasangan angka 2/8' + (p28 > 1 ? ' (' + p28 + ')' : ''), p28);
+    else if (p28) skip('Pasangan 2/8 (tidak diakumulasi dengan 7 pasang tanpa joker)');
+    howWon(true);
+    if (!J) skip('Tanpa joker +2 (tidak diakumulasi dengan 7 pasang tanpa joker)');
+    jokers(false); flowers();
+    if (C.fl === 0 && !hasHon) add('Tanpa bunga, naga & angin', 2);
+    return res();
+  }
+
+  const gs = H.groups.slice(0, nSets()), pair = H.pair[0];
+  const chows = gs.filter(g => g.type === 'chi'), pungs = gs.filter(g => g.type !== 'chi');
+  const pk = pungs.map(g => g.tiles[0]);
+  const dragonP = pk.filter(isDragon).length, windP = pk.filter(isWind);
+  const concealed = gs.every(g => !g.open);
+  const allChows = chows.length === 4, allPungs = pungs.length === 4;
+  const big3 = dragonP === 3, small3 = dragonP === 2 && isDragon(pair);
+  const big4 = windP.length === 4, small4 = windP.length === 3 && isWind(pair);
+  const honors = flush === 'honors';
+
+  if (allChows) {
+    if (isDragon(pair) || pair === seat || pair === round) skip('4 deret urut (pasangannya naga / angin meja / angin duduk)');
+    else add('4 deret urut', 2);
+  }
+  if (allPungs) { if (honors || big4) skip('4 trio (tidak diakumulasi dengan ' + (honors ? 'semua angin/naga' : 'empat angin besar') + ')'); else add('4 trio', 3); }
+  scoreSuits();
+  const pure = ['m','p','s'].some(su => [1,4,7].every(a => chows.some(g => g.tiles[0] === a + su)));
+  if (pure) add('Urutan lengkap 1-9', 3);
+  if (big3) add('Tiga naga besar' + jt, dual(20, 30)); else if (small3) add('Tiga naga kecil', 3);
+  if (big4) add('Empat angin besar' + jt, dual(30, 40)); else if (small4) add('Empat angin kecil' + jt, dual(25, 35));
+  if (gs.every(g => g.open) && H.win && H.win.slot === nSets()) add('Dan Diao (tinggal 1 tile)', 3);
+  howWon(concealed);
+
+  if (big3 || honors) { if (dragonP) skip('Trio naga (sudah termasuk ' + (big3 ? 'tiga naga besar' : 'semua angin/naga') + ')'); }
+  else {
+    if (pk.includes('C')) add('Trio naga merah', 2);
+    const og = pk.filter(c => c === 'F' || c === 'P').length;
+    if (og) add('Trio naga putih/hijau' + (og > 1 ? ' (' + og + ')' : ''), og);
+  }
+  if (honors || big4 || small4) { if (windP.some(c => c === seat || c === round)) skip('Trio angin meja/duduk (sudah termasuk pola angin)'); }
+  else {
+    if (windP.includes(round)) add('Trio angin meja (' + WNAME[S.round] + ')', 1);
+    if (seat && windP.includes(seat)) add('Trio angin duduk (' + WNAME[WCODE.indexOf(seat)] + ')', 1);
+  }
+  if (!isHon(pair) && (rk(pair) === 2 || rk(pair) === 8)) { if (jp) skip('Pasangan 2/8 (tidak diakumulasi dengan pasangan joker)'); else add('Pasangan angka 2/8', 1); }
+  jokers(); flowers();
+  if (C.fl === 0 && !hasHon) add('Tanpa bunga, naga & angin', 2);
+  return res();
+}
+
 function hkPoints(f, s) {
   const half = [1,2,4,8,16,24,32,48,64,96,128,192,256,384];
   f = Math.min(f, s.limit);
@@ -607,7 +721,8 @@ function compute() {
     else {
       const det = r.det;
       if (det.incomplete) { r.warn = 'Lengkapi dulu tiles pemenang.'; return r; }
-      if (det.over.length) { r.warn = 'Ada tile lebih dari 4 buah: ' + det.over.map(tileName).join(', ') + '.'; return r; }
+      if (det.over.length) { r.warn = 'Ada tile lebih dari ' + (v === 'sch' ? '4 + jumlah joker' : '4 buah') + ': ' + det.over.map(tileName).join(', ') + '.'; return r; }
+      if (det.err) { r.warn = det.err; return r; }
       base = det.list.reduce((a, x) => a + (typeof x.v === 'number' ? x.v : 0), 0) + E.adj;
       lim = det.lim;
       parts = det.list.map(x => x.l + ' ' + x.v).join(' · ') + (E.adj ? ' · koreksi ' + sgn(E.adj) : '');
@@ -671,6 +786,15 @@ function compute() {
   if (TILE_MODE.includes(v) && typeof r.value === 'number') {
     const min = S.set.minWin[v] || 0, got = v === 'hk' ? (lim ? 99 : base) : v === 'sg' && lim ? 99 : Math.max(base, 0);
     if (min && got < min) { r.blocked = true; r.warn = (v === 'sg' && min === 1 ? 'Singapura' : 'Mode kompetitif') + ': minimal ' + min + ' ' + VARIANTS[v].unit + ' untuk menang. Ini baru ' + Math.max(base, 0) + ' ' + VARIANTS[v].unit + '.'; }
+  }
+
+  if (v === 'sch') {
+    const m = E.mode === 'tiles' && r.det ? r.det.mult || 1 : 1, b = Math.max(base, 0), P = b * m;
+    r.value = P;
+    r.calc = (parts || 'Tanpa poin') + (m > 1 ? ' → ' + fmt(b) + ' × 2 = ' + fmt(P) : ' → ' + fmt(P)) + ' poin';
+    if (S.set.sch.pay === 'tour') { d[w] += P; r.calc += ' · dicatat untuk pemenang saja'; }
+    else if (E.method === 'tsumo') { others.forEach(i => pay(i, P)); r.calc += ' · tiap lawan bayar ' + fmt(P); }
+    else { pay(E.from, P); r.calc += ' · pembuang bayar ' + fmt(P); }
   }
 
   if (v === 'am') {
@@ -742,19 +866,19 @@ const toggle = (key, label) => `<button class="item" data-ctog="${key}" aria-pre
 function chooserHTML() {
   const c = E.hand.pick; if (!c) return '';
   const opts = [];
-  const room = k => countOf(c) + k <= 4;
+  const room = k => countOf(c) + k <= CAP();
   if (room(3)) opts.push({type:'pong', tiles:[c,c,c], l:'Pong <small>3 sama</small>'});
   if (room(4)) opts.push({type:'kong', tiles:[c,c,c,c], l:'Kong <small>4 sama</small>'});
   if (!isHon(c)) {
     const r = rk(c), s = st(c);
     for (let a = r - 2; a <= r; a++) if (a >= 1 && a <= 7) {
       const t = [a, a + 1, a + 2].map(x => x + s);
-      if (t.every(x => countOf(x) + 1 <= 4)) opts.push({type:'chi', tiles:t, l:'Chi <small>urut</small>'});
+      if (t.every(x => countOf(x) + 1 <= CAP())) opts.push({type:'chi', tiles:t, l:'Chi <small>urut</small>'});
     }
   }
   E.hand.opts = opts;
   return `<div class="chooser"><span class="status">${tileName(c)} masuk ke set yang mana?</span>${opts.map((o, i) =>
-    `<button data-opt="${i}">${o.tiles.map(x => tl(x)).join('')} ${o.l}</button>`).join('') || '<span class="info">Tile ini sudah habis (maks. 4).</span>'}
+    `<button data-opt="${i}">${o.tiles.map(x => tl(x)).join('')} ${o.l}</button>`).join('') || '<span class="info">Tile ini sudah habis (maks. 4' + (S.variant === 'sch' ? ' + joker' : '') + ').</span>'}
     <button data-cancelpick="1">Batal</button></div>`;
 }
 
@@ -786,7 +910,7 @@ function paletteHTML() {
   const rows = [['m','Karakter'],['p','Bulat'],['s','Bambu']].map(([s]) => [1,2,3,4,5,6,7,8,9].map(i => i + s));
   rows.push(['E','S','W','N','C','F','P']);
   return '<div class="pal">' + rows.map(r => '<div class="pal-row">' + r.map(c =>
-    `<button data-tile="${c}" aria-label="${tileName(c)}"${countOf(c) >= 4 ? ' disabled' : ''}>${TILES[c]}</button>`).join('') + '</div>').join('') + '</div>';
+    `<button data-tile="${c}" aria-label="${tileName(c)}"${countOf(c) >= CAP() ? ' disabled' : ''}>${TILES[c]}</button>`).join('') + '</div>').join('') + '</div>';
 }
 
 function tileEntryHTML(r) {
@@ -796,22 +920,28 @@ function tileEntryHTML(r) {
     <button class="opt" data-mode="manual" aria-pressed="${E.mode === 'manual'}">Ketik ${VARIANTS[v].unit} sendiri</button></div></div>`;
   if (E.mode === 'manual') return h + `<div class="row"><p class="label">Jumlah ${VARIANTS[v].unit} (termasuk bunga)</p>${stepper('manualVal', E.manualVal, VARIANTS[v].unit)}</div>`;
 
-  const shapes = v === 'hk' ? [['std','Biasa: 4 set + pasangan'],['pairs','7 pasang'],['orphans','13 yatim']]
+  const shapes = v === 'sch' ? [['std','Biasa: 4 set + pasangan'],['pairs','7 pasang'],['orphans','13 pusaka'],['instant','Langsung: 4 joker / 8 bunga']]
+    : v === 'hk' ? [['std','Biasa: 4 set + pasangan'],['pairs','7 pasang'],['orphans','13 yatim']]
     : v === 'sg' ? [['std','Biasa: 4 set + pasangan'],['orphans','13 yatim']] : [['std','5 set + pasangan']];
   h += `<p class="label">Tiles pemenang</p>`;
   if (shapes.length > 1) h += `<div class="seg">${shapes.map(([k, l]) => `<button class="opt" data-shape="${k}" aria-pressed="${H.shape === k}">${l}</button>`).join('')}</div>`;
   h += scanHTML();
 
-  if (H.shape !== 'orphans') {
+  if (H.shape === 'instant') h += '<p class="info">Deklarasi menang tanpa struktur: isi 4 joker di bawah, atau ketuk kedelapan bunga. Nilainya 10 poin.</p>';
+  if (H.shape !== 'orphans' && H.shape !== 'instant') {
     const det = r.det, done = handComplete();
     const status = !done ? (H.shape === 'pairs' ? 'Pasangan ' + (H.active + 1) + ': ketuk tilenya di bawah.'
         : H.active === nSets() ? 'Pasangan: ketuk tilenya di bawah (2 tile sama).' : 'Set ' + (H.active + 1) + ': ketuk salah satu tilenya di bawah, lalu pilih jenis set.')
       : !H.win ? '✔ Tiles lengkap. Sekarang ketuk tile TERAKHIR yang membuat menang (di kotak atas).'
       : 'Tile terakhir: ' + tileName(handTilesAt(H.win)) + ' · ' + WAITNAME[waitType()];
-    const tip = !done && H.shape === 'std' && H.active < nSets() ? '<p class="info">Set yang diambil dari buangan orang lain: tekan "Tertutup" pada set itu sampai berubah jadi "Dibuka".</p>' : '';
+    const tip = !done && H.shape === 'std' && H.active < nSets() ? '<p class="info">Set yang diambil dari buangan orang lain: tekan "Tertutup" pada set itu sampai berubah jadi "Dibuka".' + (v === 'sch' ? ' Untuk joker, pilih tile yang <b>digantikan</b> joker.' : '') + '</p>' : '';
     h += slotsHTML() + `<p class="status">${status}</p>` + tip + chooserHTML() + (done ? '' : paletteHTML());
   }
 
+  if (v === 'sch') h += `<div class="row"><p class="label">Joker di tangan pemenang</p>
+    <p class="info">Masukkan tiles di atas sesuai tile yang digantikan joker, lalu isi jumlah jokernya.</p>
+    ${stepper('jk', E.jk, 'joker')}
+    <div class="ctx" style="margin-top:8px">${toggle('jpair', '2 joker jadi pasangan (+10)')}${toggle('jtrio', '3 joker jadi trio (+20)')}</div></div>`;
   // flowers are picked as tiles; the counts follow from what is picked
   const fi = flowerInfo(), fw = E.ctx.fw;
   const btile = c => `<button class="bt" data-fw="${c}" aria-pressed="${fw.includes(c)}" aria-label="${BONUSNAME[c]}">${TILES[c]}<span>${BONUSNAME[c]}</span></button>`;
@@ -819,10 +949,10 @@ function tileEntryHTML(r) {
   const sum = [fi.fl ? fi.fl + ' bunga' : 'belum ada bunga', fi.seatFl ? fi.seatFl + ' cocok nomor kursi' : '', fi.flSet ? fi.flSet + ' set lengkap' : '', v === 'sg' && fi.an ? fi.an + ' hewan' : ''].filter(Boolean).join(' · ');
   h += `<div class="row"><p class="label">Bunga yang dibuka pemenang</p>
     <p class="info">Ketuk bunga yang dimiliki pemenang. Kursi pemenang: <b>${seatTxt}</b>.</p>
-    <div class="bgrp"><span>Bunga</span><div class="bpal">${FLW.slice(0,4).map(btile).join('')}</div></div>
-    <div class="bgrp"><span>Musim</span><div class="bpal">${FLW.slice(4).map(btile).join('')}</div></div>
+    <div class="bgrp"><span>${v === 'sch' ? 'Hitam' : 'Bunga'}</span><div class="bpal">${FLW.slice(0,4).map(btile).join('')}</div></div>
+    <div class="bgrp"><span>${v === 'sch' ? 'Merah' : 'Musim'}</span><div class="bpal">${FLW.slice(4).map(btile).join('')}</div></div>
     ${v === 'sg' ? `<div class="bgrp"><span>Hewan</span><div class="bpal">${ANM.map(btile).join('')}</div></div>` : ''}
-    <p class="status">${sum}</p></div>
+    <p class="status">${sum}</p></div>${v === 'sch' ? '' : `
     <div class="row"><p class="label">Cara menangnya (ketuk kalau terjadi)</p>
     <div class="ctx">${toggle('rep', 'Menang dari tile pengganti')}${toggle('rob', 'Merebut Kong lawan')}${toggle('last', 'Tile terakhir tembok')}${v === 'hk' ? toggle('heaven', 'Menang di giliran pertama') : ''}</div>
     <details class="help"><summary>Apa artinya?</summary><ul>
@@ -831,12 +961,13 @@ function tileEntryHTML(r) {
       <li><b>Tile terakhir tembok</b>: menang dengan tile paling akhir sebelum tembok habis.</li>
       ${v === 'hk' ? '<li><b>Giliran pertama</b>: dealer menang langsung dari 14 tile awal, atau pemain lain menang dari buangan pertama dealer.</li>' : ''}
       <li><b>Set bunga lengkap</b>: keempat Bunga (Plum, Anggrek, Krisan, Bambu) atau keempat Musim (Semi, Panas, Gugur, Dingin).</li>
-    </ul></details></div>`;
+    </ul></details></div>`}`;
 
   const det = r.det;
   if (det && !det.incomplete) {
     h += `<div class="row"><p class="label">Nilai yang didapat (otomatis)</p><div class="found">${det.list.length ? det.list.map(x => `<span>${x.l}<b>${x.v}</b></span>`).join('') : '<span class="off">Belum ada nilai</span>'}
       ${det.off.map(x => `<span class="off">${x}</span>`).join('')}</div></div>
+      ${det.mult > 1 ? '<p class="info">Total di atas dikali <b>2</b> (menang ambil sendiri).</p>' : ''}
       <div class="row"><p class="label">Tambah / kurangi manual</p><p class="info">Hanya kalau ada pola aturan meja yang belum dihitung di atas.</p>${stepper('adj', E.adj, 'koreksi')}</div>`;
   }
   return h;
@@ -892,6 +1023,8 @@ function settingsHTML() {
       <label>Batas tai <select id="sg-limit">${[3,4,5,6,8,10].map(x => `<option${s.sg.limit === x ? ' selected' : ''}>${x}</option>`).join('')}</select></label>
       <label><input id="sg-shooter" type="checkbox"${s.sg.shooterAll ? ' checked' : ''}> Pembuang menanggung semua</label>`;
   if (v === 'mcr') b = '<span>Aturan resmi MCR 2006: pembuang bayar 8 + skor, dua pemain lain 8. Ambil sendiri: tiap pemain bayar 8 + skor. Dealer selalu pindah.</span>';
+  if (v === 'sch') b = `<label>Pembayaran <select id="sch-pay"><option value="shooter"${s.sch.pay === 'shooter' ? ' selected' : ''}>Buangan: pembuang bayar · Zi-Mo: tiap lawan bayar</option><option value="tour"${s.sch.pay === 'tour' ? ' selected' : ''}>Turnamen: poin hanya dicatat untuk pemenang</option></select></label>
+      <span>Angka ganda di buku aturan (mis. 20/30) dibaca: dengan joker / tanpa joker. Pengali ×2 (Zi-Mo atau Menang dari Dinding) berlaku untuk total semua poin.</span>`;
   if (v === 'am') b = '<span>Aturan NMJL: dari buangan, pembuang bayar 2× nilai kartu dan dua lain 1×. Ambil sendiri: semua bayar 2×. Tanpa joker: nilai ×2.</span>';
   return `<details><summary>Aturan meja ${VARIANTS[v].name}</summary><div class="settings">${b}</div></details>`;
 }
@@ -957,8 +1090,8 @@ document.addEventListener('click', ev => {
   else if (ds.shape) { E.hand = freshHand(); E.hand.shape = ds.shape; }
   else if (ds.tile) {
     const c = ds.tile;
-    if (H.shape === 'pairs') { if (countOf(c) + 2 <= 4) { H.pairs[H.active] = [c, c]; H.win = null; H.active = nextEmpty(H.active); } }
-    else if (H.active === nSets()) { if (countOf(c) + 2 <= 4) { H.pair = [c, c]; H.win = null; H.active = nextEmpty(H.active); } }
+    if (H.shape === 'pairs') { if (countOf(c) + 2 <= CAP()) { H.pairs[H.active] = [c, c]; H.win = null; H.active = nextEmpty(H.active); } }
+    else if (H.active === nSets()) { if (countOf(c) + 2 <= CAP()) { H.pair = [c, c]; H.win = null; H.active = nextEmpty(H.active); } }
     else H.pick = c;
   }
   else if (ds.opt !== undefined) {
@@ -977,14 +1110,14 @@ document.addEventListener('click', ev => {
   else if (ds.yakuman) E.yakuman = !E.yakuman;
   else if (ds.jokerless) E.jokerless = !E.jokerless;
   else if (ds.val) E.value = +ds.val;
-  else if (ds.step) { const k = ds.step, min = k === 'han' ? 1 : k === 'adj' ? -20 : 0; E[k] = Math.max(min, (E[k] || 0) + (+ds.d)); }
+  else if (ds.step) { const k = ds.step, min = k === 'han' ? 1 : k === 'adj' ? -20 : 0; E[k] = Math.max(min, (E[k] || 0) + (+ds.d)); if (k === 'jk') E.jk = Math.min(E.jk, 4); }
   else if (b.id === 'clear') E = freshEntry();
   else if (b.id === 'record') {
     const r = compute(); if (E.winner === null || r.value === null || r.blocked) return;
     const how = E.method === 'tsumo' ? 'dengan ambil sendiri' : 'dari buangan ' + name(E.from);
     const val = typeof r.value === 'number' ? fmt(r.value) + ' ' + r.unit : r.value + (r.unit ? ' ' + r.unit : '');
     let tiles = null;
-    if (TILE_MODE.includes(S.variant) && E.mode === 'tiles' && E.hand.shape !== 'orphans') {
+    if (TILE_MODE.includes(S.variant) && E.mode === 'tiles' && E.hand.shape !== 'orphans' && E.hand.shape !== 'instant') {
       tiles = E.hand.shape === 'pairs' ? E.hand.pairs.slice() : E.hand.groups.slice(0, nSets()).map(g => g.tiles).concat([E.hand.pair]);
     }
     const pats = r.det && r.det.list ? ' · ' + r.det.list.map(x => x.l).join(', ') : '';
@@ -1006,9 +1139,9 @@ document.addEventListener('input', ev => {
   const t = ev.target;
   if (viewing()) return;
   if (t.dataset.name !== undefined) { S.names[+t.dataset.name] = t.value; save(); renderEntry(); renderHist(); return; }
-  if (['han','mcr','flowers','value','manualVal','adj'].includes(t.id)) {
+  if (['han','mcr','flowers','value','manualVal','adj','jk'].includes(t.id)) {
     const n = parseInt(t.value, 10);
-    if (!isNaN(n)) { E[t.id] = Math.max(t.id === 'han' ? 1 : t.id === 'adj' ? -20 : 0, n); const id = t.id; renderEntry(); const el = $(id); if (el) el.focus(); }
+    if (!isNaN(n)) { E[t.id] = Math.max(t.id === 'han' ? 1 : t.id === 'adj' ? -20 : 0, n); if (t.id === 'jk') E.jk = Math.min(E.jk, 4); const id = t.id; renderEntry(); const el = $(id); if (el) el.focus(); }
   }
 });
 document.addEventListener('change', ev => {
@@ -1027,6 +1160,7 @@ document.addEventListener('change', ev => {
   else if (t.id === 'sg-unit') s.sg.unit = +t.value || 1;
   else if (t.id === 'sg-limit') s.sg.limit = +t.value;
   else if (t.id === 'sg-shooter') s.sg.shooterAll = t.checked;
+  else if (t.id === 'sch-pay') s.sch.pay = t.value;
   else return;
   save(); renderEntry();
 });
@@ -1038,7 +1172,7 @@ const api = (path, opt = {}) => fetch(ROOM_SERVER + '/api/rooms' + path, Object.
   .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || 'Server error'), {status: r.status, body: j}); return j; });
 const viewing = () => false; // semua anggota room boleh mencatat
 const adopt = j => {
-  if (j.state && j.state.names) { S = j.state; S.set = Object.assign(defaults().set, S.set || {}); S.set.minWin = Object.assign({hk:0,tw:0,sg:1}, S.set.minWin || {}); }
+  if (j.state && j.state.names) { S = j.state; S.set = Object.assign(defaults().set, S.set || {}); S.set.minWin = Object.assign({hk:0,tw:0,sg:1,sch:0}, S.set.minWin || {}); }
   roomVer = j.ver || 0; roomUpdated = j.updated || roomUpdated; roomSynced = true;
   if (E.winner !== null && !SEATS().includes(E.winner)) E = freshEntry();
   if (ROOM && ROOM.role === 'host') { try { localStorage.setItem('jade-score', JSON.stringify(S)); } catch (e) {} }
@@ -1135,7 +1269,7 @@ function leaveRoom() {
   if (was && was.role !== 'host') {
     try { S = JSON.parse(localStorage.getItem('jade-score') || 'null'); } catch (e) { S = null; }
     if (!S || !S.names) S = defaults();
-    S.set = Object.assign(defaults().set, S.set || {}); S.set.minWin = Object.assign({hk:0,tw:0,sg:1}, S.set.minWin || {});
+    S.set = Object.assign(defaults().set, S.set || {}); S.set.minWin = Object.assign({hk:0,tw:0,sg:1,sch:0}, S.set.minWin || {});
   }
   roomStatus = ''; roomNote = ''; roomSynced = false; roomVer = 0; dirty = false; E = freshEntry(); renderAll();
 }
